@@ -1,0 +1,46 @@
+name: Download stats
+
+# Saves the download count of every release file once a week (GitHub only keeps current totals),
+# so the history in stats/downloads.csv shows trends over time.
+on:
+  schedule:
+    - cron: '17 3 * * 1'   # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Record download counts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=stats/downloads.csv
+          [ -f "$file" ] || echo "date,version,file,downloads" > "$file"
+          today=$(date -u +%F)
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            -q '.[] | .tag_name as $t | .assets[] | select(.name | test("SHA256") | not) | [$t, .name, (.download_count | tostring)] | join(",")' \
+            | sed "s/^/$today,/" >> "$file"
+          # Totals per version, newest first, for a quick look.
+          {
+            echo "# Download totals"
+            echo
+            echo "Updated $today. Full weekly history: [downloads.csv](downloads.csv)."
+            echo
+            echo "| Version | Downloads |"
+            echo "|---|---|"
+            grep "^$today," "$file" | awk -F, '{t[$2]+=$4} END {for (v in t) print v "," t[v]}' | sort -t, -k1,1Vr \
+              | awk -F, '{print "| " $1 " | " $2 " |"}'
+          } > stats/README.md
+      - name: Save
+        run: |
+          git config user.name "hoot-stats"
+          git config user.email "hoot-stats@users.noreply.github.com"
+          git add stats
+          git diff --cached --quiet || git commit -q -m "stats: weekly download counts"
+          git push -q
